@@ -28,13 +28,13 @@ Every session is recorded to SavedVariables with timestamps, zones, and details:
 
 **WoW Forever only** (client 1.60.x, interface 16001). Does not work on Retail.
 
-Forever installs as the `_classic_beta_` client folder (Battle.net may list it
-as "Classic" or "Classic Beta"), not `_classic_era_`.
+Forever installs as the `_forever_` client folder, not `_classic_era_` or
+`_classic_beta_`.
 
 ## Installation
 
 1. Download the latest release from the [Releases page](https://github.com/ninepointlabs/wow-storytracker-addon/releases)
-2. Extract to `World of Warcraft/_classic_beta_/Interface/AddOns/StoryTracker/`
+2. Extract to `World of Warcraft/_forever_/Interface/AddOns/StoryTracker/`
 3. Works immediately — no configuration needed
 
 ## How It Works
