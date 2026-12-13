@@ -5,4 +5,7 @@
 	<Binding name="STORYTRACKER_PHOTO" category="ADDONS">
 		StoryTracker_TakePhoto()
 	</Binding>
+	<Binding name="STORYTRACKER_AREA" category="ADDONS">
+		StoryTracker_SelectArea()
+	</Binding>
 </Bindings>

@@ -90,14 +90,24 @@ can file it for the photo album.
 
 - **Photo mode: frame (hide UI)** — the frame key
 - **Photo mode: take photo** — the shutter
+- **Photo mode: select area (drag)** — optional, to crop to part of the screen
 
-Or use `/storytracker frame` and `/storytracker photo` (also `/st frame`
-and `/st photo`, unless another addon already owns `/st`).
+Or use `/storytracker frame`, `/storytracker photo` and `/storytracker area`
+(also `/st frame` and so on, unless another addon already owns `/st`).
 
 **Frame mode** hides the whole interface so you see a clean scene. You can
 still move, turn and zoom the camera as usual. Press the frame key again, or
 **Esc**, to bring the interface back. It also comes back by itself when you
 enter combat, hit a loading screen or log out.
+
+**Select area** (optional): press the area key (it turns frame mode on if
+needed). The screen dims a little: **left-drag** a rectangle. A gold outline
+shows the area, and the mouse goes back to the camera. Press the area key
+again to redraw it; a plain click clears it (full screen again);
+right-click stops selecting and keeps the area you had. The outline is
+hidden for the shot itself. Leaving frame mode forgets the area. WoW always
+saves the full screen, so the area is logged with the photo (`crop`, as
+fractions of the screen) and `wowshots` crops the copy it files.
 
 **Shutter** takes the picture. In frame mode the interface is already
 hidden; otherwise it is hidden just for the shot and shown again right
@@ -112,7 +122,8 @@ Each photo goes into `StoryTrackerDB.screenshotLog` like the automatic
 shots, with `event = "photo"` and `source = "MANUAL"`, plus map position
 (`x`, `y` in percent, 1 decimal, when the map has one), `mapID`, `target`
 (your target's name, if any), `gameTime` (in-game time, `HH:MM`) and `hud`
-(`hidden` or `shown`). Photos are never dropped from the log by the 30-day
+(`hidden` or `shown`), and `crop` (`x`, `y`, `w`, `h`, fractions of the
+screen from the top-left) when an area was selected. Photos are never dropped from the log by the 30-day
 limit: they are few, and the script needs their entry to file them. A photo
 also counts as a shot for the automatic 20-second limit, so a story moment
 right after a photo doesn't take a second, near-identical picture.
@@ -131,6 +142,12 @@ the front matter the blog's photo gallery reads (title, date, alt text,
 zone, subzone, coords, target, game time, hud, character). It never moves,
 changes or deletes anything in the game folders, never copies an image
 twice and never overwrites an existing `.md` file, so edit those freely.
+
+Photos taken with a selected area are cropped to it with ImageMagick
+(`magick`, ImageMagick 7); only the cropped picture goes in the album folder
+(the full original stays in `Screenshots`). If `magick` isn't installed or
+cropping fails, the full image is copied and the sidecar gets an extra
+`crop: "x, y, w, h"` line (fractions) instead.
 
 ```sh
 python3 tools/wowshots.py --dry-run   # show what would be copied
@@ -159,6 +176,8 @@ Tests: `python3 -m unittest discover -s tests` (script) and
 - `/storytracker shots log` — show the last few logged screenshots
 - `/storytracker frame` — photo mode: hide or show the interface (`/st frame`)
 - `/storytracker photo` — photo mode: take a photo (`/st photo`)
+- `/storytracker area` — photo mode: drag out an area to crop to;
+  `/storytracker area clear` goes back to full screen
 - `/storytracker about` — show version, license, support contact, privacy
   summary, and your WoW client build (copy that line into a support email to
   help@ninepointlabs.com)

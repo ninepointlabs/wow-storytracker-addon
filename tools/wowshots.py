@@ -7,6 +7,12 @@ event == "photo" whose screenshot exists, it COPIES the image to
 <out>/<Character name>/<file> and writes <file>.md next to it with the
 details the blog's photo gallery reads.
 
+A photo taken with an area selected (photo mode's drag-to-select) carries
+a crop box. WoW always saves the full screen, so the copy filed here is
+cropped with ImageMagick (`magick`). Without ImageMagick, or if cropping
+fails, the full image is copied and the box goes in the sidecar as
+`crop: "x, y, w, h"` (fractions of the image, top-left origin).
+
 Idempotent: images already in place are not copied again, and an existing
 sidecar is never overwritten (it may have been edited by hand). Nothing in
 the game folders is ever changed. Python 3 standard library only.
@@ -17,6 +23,7 @@ import datetime
 import os
 import re
 import shutil
+import subprocess
 import sys
 
 WOW = "~/Games/battlenet/drive_c/Program Files (x86)/World of Warcraft/_forever_"
@@ -240,7 +247,22 @@ def character_name(entry):
     return str(name or "Unknown")
 
 
-def sidecar_text(entry):
+def valid_crop(entry):
+    """The entry's crop box as (x, y, w, h) fractions, or None."""
+    crop = entry.get("crop")
+    if not isinstance(crop, dict):
+        return None
+    try:
+        x, y, w, h = (float(crop[k]) for k in ("x", "y", "w", "h"))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if w <= 0 or h <= 0 or not (0 <= x < 1 and 0 <= y < 1):
+        return None
+    return x, y, min(w, 1 - x), min(h, 1 - y)
+
+
+def sidecar_text(entry, uncropped=False):
+    """`uncropped`: the image has a crop box but was copied full size."""
     name = character_name(entry)
     zone = entry.get("zone") or ""
     subzone = entry.get("subzone") or ""
@@ -263,8 +285,11 @@ def sidecar_text(entry):
         "game_time: " + yaml_quote(entry.get("gameTime") or ""),
         "hud: " + yaml_value(entry.get("hud")),
         "character: " + yaml_value(entry.get("character")),
-        "---",
     ]
+    crop = valid_crop(entry) if uncropped else None
+    if crop:
+        lines.append("crop: " + yaml_quote(", ".join("%.4f" % v for v in crop)))
+    lines.append("---")
     return "\n".join(line.rstrip() for line in lines) + "\n"
 
 
@@ -290,6 +315,44 @@ def candidate_files(filename):
         yield "WoWScrnShot_%s.%s" % (later.strftime("%m%d%y_%H%M%S"), m.group(2))
 
 
+# ---------------------------------------------------------------------------
+# Cropping (ImageMagick)
+# ---------------------------------------------------------------------------
+
+def find_magick():
+    return shutil.which("magick")
+
+
+def image_size(magick, path):
+    result = subprocess.run([magick, "identify", "-format", "%w %h", path + "[0]"],
+                            capture_output=True, text=True, check=True)
+    width, height = result.stdout.split()
+    return int(width), int(height)
+
+
+def crop_pixels(crop, width, height):
+    """Fractions -> (w, h, x, y) pixels, kept inside the image."""
+    x, y, w, h = crop
+    left = min(int(round(x * width)), width - 1)
+    top = min(int(round(y * height)), height - 1)
+    return (max(1, min(width - left, int(round(w * width)))),
+            max(1, min(height - top, int(round(h * height)))), left, top)
+
+
+def crop_image(magick, source, dest, crop):
+    """Write the cropped image to dest (via a temp file, so a failure never
+    leaves a partial image that a later run would take as done)."""
+    w, h, x, y = crop_pixels(crop, *image_size(magick, source))
+    tmp = os.path.join(os.path.dirname(dest), ".wowshots-tmp-" + os.path.basename(dest))
+    try:
+        subprocess.run([magick, source, "-crop", "%dx%d+%d+%d" % (w, h, x, y), "+repage",
+                        "-quality", "95", tmp], capture_output=True, check=True)
+        os.replace(tmp, dest)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def safe_folder(name):
     cleaned = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", name).strip(" .")
     return cleaned or "Unknown"
@@ -302,8 +365,14 @@ def photo_entries(db):
     return [e for e in log if isinstance(e, dict) and e.get("event") == PHOTO_EVENT]
 
 
-def collect(savedvars, screenshots, out, dry_run=False, log=print):
-    """Copy new photos and write missing sidecars. Returns a summary dict."""
+_FIND = object()
+
+
+def collect(savedvars, screenshots, out, dry_run=False, log=print, magick=_FIND):
+    """Copy new photos and write missing sidecars. Returns a summary dict.
+    `magick`: ImageMagick's path, None for no cropping, default: look it up."""
+    if magick is _FIND:
+        magick = find_magick()
     data = load_savedvariables(savedvars)
     db = data.get("StoryTrackerDB")
     if not isinstance(db, dict):
@@ -314,7 +383,8 @@ def collect(savedvars, screenshots, out, dry_run=False, log=print):
                if isinstance(e, dict)}
 
     summary = {"photos": len(entries), "copied": {}, "sidecars": 0,
-               "missing": [], "new_folders": []}
+               "missing": [], "new_folders": [], "cropped": 0, "uncropped": [],
+               "magick": magick}
     for entry in entries:
         logged = entry.get("file")
         if not isinstance(logged, str) or not logged:
@@ -338,19 +408,44 @@ def collect(savedvars, screenshots, out, dry_run=False, log=print):
         sidecar = dest + ".md"
         if not os.path.isdir(folder) and folder_name not in summary["new_folders"]:
             summary["new_folders"].append(folder_name)
+        crop = valid_crop(entry)
+        shown = os.path.join(folder_name, os.path.basename(dest))
+        uncropped = False
         if not os.path.exists(dest):
             summary["copied"][folder_name] = summary["copied"].get(folder_name, 0) + 1
-            log(("would copy " if dry_run else "copy ") + os.path.join(folder_name, os.path.basename(dest)))
+            action = "crop" if crop and magick else "copy"
+            log(("would %s " if dry_run else "%s ") % action + shown)
             if not dry_run:
                 os.makedirs(folder, exist_ok=True)
-                shutil.copy2(source, dest)
+                if action == "crop":
+                    try:
+                        crop_image(magick, source, dest, crop)
+                        summary["cropped"] += 1
+                    except (OSError, ValueError, subprocess.CalledProcessError) as err:
+                        log("  could not crop (%s); copied full size" % err)
+                        action = "copy"
+                if action == "copy":
+                    shutil.copy2(source, dest)
+            if crop and action == "copy":
+                uncropped = True
+                summary["uncropped"].append(shown)
+            elif dry_run and action == "crop":
+                summary["cropped"] += 1
+        elif crop:
+            # Filed by an earlier run: cropped unless it is still full size.
+            uncropped = not magick
+            if magick:
+                try:
+                    uncropped = image_size(magick, dest) == image_size(magick, source)
+                except (OSError, ValueError, subprocess.CalledProcessError):
+                    uncropped = False
         if not os.path.exists(sidecar):
             summary["sidecars"] += 1
             if not dry_run:
                 os.makedirs(folder, exist_ok=True)
                 # "x": never replace a sidecar, even one created meanwhile.
                 with open(sidecar, "x", encoding="utf-8", newline="\n") as f:
-                    f.write(sidecar_text(entry))
+                    f.write(sidecar_text(entry, uncropped=uncropped))
     return summary
 
 
@@ -364,6 +459,13 @@ def print_summary(summary, dry_run=False, log=print):
     if summary["new_folders"]:
         log(("New character folders" + (" (would create)" if dry_run else "") + ": ")
             + ", ".join(summary["new_folders"]))
+    if summary["cropped"]:
+        log("%s %d to the selected area." % ("Would crop" if dry_run else "Cropped", summary["cropped"]))
+    if summary["uncropped"]:
+        why = "ImageMagick (magick) not found" if not summary.get("magick") else "cropping failed"
+        log("%s: %d with a selected area %s full size, crop box in the sidecar: %s" % (
+            why, len(summary["uncropped"]), "would be copied" if dry_run else "copied",
+            ", ".join(summary["uncropped"])))
     if summary["sidecars"]:
         log("%s %d sidecar%s." % ("Would write" if dry_run else "Wrote", summary["sidecars"],
                                   "" if summary["sidecars"] == 1 else "s"))

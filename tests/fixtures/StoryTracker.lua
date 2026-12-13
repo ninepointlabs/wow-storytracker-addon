@@ -85,6 +85,30 @@ StoryTrackerDB = {
 ["file"] = "WoWScrnShot_121226_204000.jpg",
 ["hud"] = "hidden",
 }, -- [4]
+{
+["stamp"] = "121226_205000",
+["zone"] = "Elwynn Forest",
+["subzone"] = "Crystal Lake",
+["date"] = "2026-12-12 20:50:00",
+["event"] = "photo",
+["source"] = "MANUAL",
+["name"] = "Andric",
+["character"] = "Andric-CAMWOWUS2Realm1PvE",
+["time"] = 1797112200,
+["level"] = 12,
+["file"] = "WoWScrnShot_121226_205000.jpg",
+["x"] = 51.2,
+["y"] = 60.4,
+["mapID"] = 1429,
+["gameTime"] = "19:30",
+["hud"] = "hidden",
+["crop"] = {
+["y"] = 0.2,
+["x"] = 0.1,
+["h"] = 0.5,
+["w"] = 0.5,
+},
+}, -- [5]
 },
 ["version"] = 1,
 }

@@ -1,7 +1,8 @@
 -- Plain-Lua checks for auto-screenshots: event mapping, debounce, merge,
 -- timer conditions, new-zone tracking, log shape and 30-day trim; and for
 -- photo mode: frame mode on/off/Esc/combat/loading/logout, the shutter with
--- and without frame mode and in combat, photo log fields, pruning exemption.
+-- and without frame mode and in combat, photo log fields, pruning exemption,
+-- and dragging out a crop area.
 -- Run from the repo root: lua tests/screenshots_test.lua
 local out = {}
 print = function(s) table.insert(out, tostring(s)) end -- luacheck: ignore
@@ -96,9 +97,36 @@ UIParent = {
     HookScript = function(_, script, fn) if script == "OnShow" then table.insert(onShowHooks, fn) end end,
 }
 
+-- Frames and textures: enough of the widget API for photo.lua's overlay.
+-- Every frame is 1000 x 500 at scale 1, so cursor pixels map to fractions.
+local function NewRegion()
+    local r = { shown = true, points = {} }
+    r.Show = function(self) self.shown = true end
+    r.Hide = function(self) self.shown = false end
+    r.IsShown = function(self) return self.shown end
+    r.SetPoint = function(self, ...) table.insert(self.points, { ... }) end
+    r.ClearAllPoints = function(self) self.points = {} end
+    r.SetAllPoints = function() end
+    r.SetSize = function(self, w, h) self.width, self.height = w, h end
+    r.SetWidth = function(self, w) self.width = w end
+    r.SetHeight = function(self, h) self.height = h end
+    r.SetColorTexture = function() end
+    return r
+end
+local cursorX, cursorY = 0, 0
+GetCursorPosition = function() return cursorX, cursorY end
+WorldFrame = NewRegion()
+
 local frames = {}
 CreateFrame = function()
-    local f = { events = {} }
+    local f = NewRegion()
+    f.events = {}
+    f.SetFrameStrata = function() end
+    f.EnableMouse = function(self, on) self.mouse = on end
+    f.CreateTexture = function() return NewRegion() end
+    f.GetWidth = function() return 1000 end
+    f.GetHeight = function() return 500 end
+    f.GetEffectiveScale = function() return 1 end
     f.RegisterEvent = function(self, e) self.events[e] = true end
     f.UnregisterEvent = function(self, e) self.events[e] = nil end
     f.scripts = {}
@@ -112,7 +140,11 @@ local ST = {}
 assert(loadfile("core.lua"))("StoryTracker", ST)
 assert(loadfile("screenshots.lua"))("StoryTracker", ST)
 assert(loadfile("photo.lua"))("StoryTracker", ST)
-local coreFrame, shotFrame, escapeButton, photoFrame = frames[1], frames[2], frames[3], frames[4]
+local coreFrame, shotFrame = frames[1], frames[2]
+local escapeButton
+for _, f in ipairs(frames) do if f.scripts.OnClick then escapeButton = f end end
+local photoFrame = frames[#frames]
+local overlay, box = ST.photo.overlay, ST.photo.box
 
 -- Existing SavedVariables: an old log entry and a zone already on record.
 StoryTrackerDB = {
@@ -497,6 +529,139 @@ eq(others, 1, "old story shots pruned, new one kept")
 eq(log[#log].description, "Reached level 18", "new story shot last")
 ST:TrimScreenshotLog()
 eq(#log, 4, "trim on load keeps photos too")
+
+-- Area: drag out a rectangle in frame mode; the photo logs it as a crop.
+local function Drag(x1, y1, x2, y2, button)
+    cursorX, cursorY = x1, y1
+    overlay.scripts.OnMouseDown(overlay, button or "LeftButton")
+    cursorX, cursorY = x2, y2
+    overlay.scripts.OnUpdate(overlay)
+    overlay.scripts.OnMouseUp(overlay, button or "LeftButton")
+end
+local function Shown(region) return region.shown end
+local area = ST.photo.area
+eq(Shown(overlay), false, "no overlay at start")
+eq(BINDING_NAME_STORYTRACKER_AREA ~= nil, true, "area binding name")
+
+combat = true
+eq(ST:SelectArea(), "combat", "area refused in combat")
+eq(Shown(overlay), false, "no overlay in combat")
+combat = false
+
+eq(ST:SelectArea(), "selecting", "area selection starts")
+eq(ST.shots.frameMode, true, "area selection turns frame mode on")
+eq(uiShown, false, "UI hidden while selecting")
+eq(Shown(overlay), true, "overlay shown while selecting")
+eq(overlay.mouse, true, "overlay takes the mouse while selecting")
+
+-- Cursor pixels are bottom-left origin; the crop is top-left fractions.
+cursorX, cursorY = 100, 400
+overlay.scripts.OnMouseDown(overlay, "LeftButton")
+cursorX, cursorY = 600, 150
+overlay.scripts.OnUpdate(overlay)
+eq(box.width, 500, "box follows the drag (width)")
+eq(box.height, 250, "box follows the drag (height)")
+overlay.scripts.OnMouseUp(overlay, "LeftButton")
+eq(area.selecting, false, "selection ends on mouse up")
+eq(overlay.mouse, false, "mouse back to the camera after selecting")
+eq(Shown(overlay), true, "outline stays up")
+eq(Shown(box), true, "box shown")
+eq(area.rect.x, 0.1, "crop x")
+eq(area.rect.y, 0.2, "crop y")
+eq(area.rect.w, 0.5, "crop w")
+eq(area.rect.h, 0.5, "crop h")
+
+-- The shutter hides the outline, waits a frame, then shoots with the crop.
+Advance(30)
+shotsBefore, logBefore = shotsTaken, #log
+local queued, state = ST:TakePhoto()
+eq(queued, nil, "area photo is queued")
+eq(state, "queued", "queued state")
+eq(Shown(overlay), false, "outline hidden for the shot")
+eq(shotsTaken, shotsBefore, "no shot until the outline is gone")
+local busy, busyState = ST:TakePhoto()
+eq(busyState, "busy", "second press while queued is busy")
+Advance(0.1)
+eq(shotsTaken, shotsBefore + 1, "area photo taken")
+eq(#log, logBefore + 1, "area photo logged once")
+entry = log[#log]
+eq(entry.event, "photo", "area photo event")
+eq(entry.hud, "hidden", "area photo hud")
+eq(entry.crop.x, 0.1, "logged crop x")
+eq(entry.crop.y, 0.2, "logged crop y")
+eq(entry.crop.w, 0.5, "logged crop w")
+eq(entry.crop.h, 0.5, "logged crop h")
+eq(Shown(overlay), false, "outline still hidden until the capture is done")
+photoFrame.onEvent(photoFrame, "SCREENSHOT_SUCCEEDED")
+shotFrame.onEvent(shotFrame, "SCREENSHOT_SUCCEEDED")
+eq(Shown(overlay), true, "outline back after the shot")
+eq(uiShown, false, "UI still hidden (frame mode)")
+
+-- Right-click while selecting keeps the area; a click clears it.
+ST:SelectArea()
+Drag(0, 0, 0, 0, "RightButton")
+eq(area.selecting, false, "right-click stops selecting")
+eq(area.rect and area.rect.w, 0.5, "right-click keeps the area")
+ST:SelectArea()
+Drag(300, 300, 305, 302)
+eq(area.rect, nil, "a click clears the area")
+eq(Shown(overlay), false, "no outline without an area")
+Advance(2)
+entry = ST:TakePhoto()
+eq(entry and entry.crop, nil, "full-screen photo has no crop")
+
+-- Shutter while still selecting: selection ends, the area is used.
+ST:SelectArea()
+Drag(0, 500, 500, 0)
+ST:SelectArea()
+eq(area.selecting, true, "selecting again")
+Advance(2)
+ST:TakePhoto()
+eq(area.selecting, false, "shutter ends selecting")
+Advance(0.1)
+eq(log[#log].crop.w, 0.5, "previous area used")
+photoFrame.onEvent(photoFrame, "SCREENSHOT_SUCCEEDED")
+
+-- Leaving frame mode (Esc) or combat forgets the area.
+PressEscape()
+eq(area.rect, nil, "Esc clears the area")
+eq(Shown(overlay), false, "Esc hides the outline")
+eq(uiShown, true, "Esc shows the UI")
+ST:SelectArea()
+Drag(0, 500, 500, 0)
+photoFrame.onEvent(photoFrame, "PLAYER_REGEN_DISABLED")
+eq(area.rect, nil, "combat clears the area")
+eq(Shown(overlay), false, "combat hides the outline")
+eq(uiShown, true, "combat shows the UI")
+photoFrame.onEvent(photoFrame, "PLAYER_REGEN_ENABLED")
+
+-- Combat between the shutter and the capture: shot taken without a crop.
+ST:SelectArea()
+Drag(0, 500, 500, 0)
+Advance(2)
+eq(select(2, ST:TakePhoto()), "queued", "area photo queued before combat")
+photoFrame.onEvent(photoFrame, "PLAYER_REGEN_DISABLED")
+combat = true
+shotsBefore = shotsTaken
+Advance(0.1)
+eq(shotsTaken, shotsBefore + 1, "queued photo still taken in combat")
+eq(log[#log].crop, nil, "no crop once combat ended frame mode")
+eq(log[#log].hud, "shown", "HUD shown in that shot")
+combat = false
+photoFrame.onEvent(photoFrame, "PLAYER_REGEN_ENABLED")
+photoFrame.onEvent(photoFrame, "SCREENSHOT_SUCCEEDED")
+eq(Shown(overlay), false, "no outline after combat")
+Advance(5)
+
+-- Slash commands.
+SlashCmdList.STORYTRACKER("area")
+eq(area.selecting, true, "/storytracker area selects")
+Drag(0, 500, 500, 0)
+SlashCmdList.STORYTRACKER("area  clear")
+eq(area.rect, nil, "/storytracker area clear")
+eq(ST.shots.frameMode, true, "area clear keeps frame mode")
+SlashCmdList.STORYTRACKER("frame")
+eq(uiShown, true, "frame mode off")
 
 -- /st: registered only when nobody else uses it.
 SLASH_STORYTRACKER2 = nil

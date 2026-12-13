@@ -251,7 +251,9 @@ SlashCmdList["STORYTRACKER"] = function(msg)
         ST:PrintAbout()
         return
     end
-    if (msg == "frame" or msg == "photo") and ST.PhotoCommand then
+    if (msg == "frame" or msg == "photo" or msg == "area" or msg:match("^area%s+clear$"))
+        and ST.PhotoCommand then
+        msg = msg:gsub("%s+", " ")
         ST:PhotoCommand(msg)
         return
     end
@@ -272,5 +274,5 @@ SlashCmdList["STORYTRACKER"] = function(msg)
     end
     print(string.format("StoryTracker v%d: %s — %d events, %d sessions recorded",
         ST.DB_VERSION, ST.charKey, #char.events, #char.sessions))
-    print("StoryTracker commands: /storytracker about, /storytracker debug, /storytracker shots, /storytracker frame, /storytracker photo")
+    print("StoryTracker commands: /storytracker about, /storytracker debug, /storytracker shots, /storytracker frame, /storytracker photo, /storytracker area")
 end
