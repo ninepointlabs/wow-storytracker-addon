@@ -233,9 +233,9 @@ function ST:PrintAbout()
         "Support: " .. SUPPORT_EMAIL .. " - please include this line:",
         string.format("%s %s, %s, %s", title, version, client, GetLocale and GetLocale() or "unknown locale"),
         "Privacy: StoryTracker has no network access. It saves to WTF/Account/<account>/SavedVariables/StoryTracker.lua (StoryTrackerDB), written by WoW on logout or /reload.",
-        "Screenshots: StoryTracker takes screenshots at story moments (WoW saves them to its Screenshots folder) and logs when and where each was taken. /storytracker shots to change or turn off.",
+        "Screenshots: StoryTracker takes screenshots at story moments (WoW saves them to its Screenshots folder) and logs when and where each was taken. /storytracker shots to change or turn off. Photos you take in photo mode (/storytracker frame, /storytracker photo) are logged the same way, with map position, target and game time.",
         "Per character it records your name, realm, class, race, level, faction and guild; session times, zones and gold; quests, levels, deaths (and what killed you), dungeons, bosses, notable kills, rare+ loot, mounts, reputation, professions, spells, PvP results, and guild and group changes.",
-        "Other players' names are saved only from your group roster, party level-ups, duels, honorable kills and whoever killed you. No player chat is read or saved.",
+        "Other players' names are saved only from your group roster, party level-ups, duels, honorable kills, whoever killed you, and your target when you take a photo. No player chat is read or saved.",
         "The file stays on your computer; nothing leaves it unless you run the companion tool or share the file yourself. To clear it, log out and delete that file (and StoryTracker.lua.bak).",
         "Built with: " .. client .. ".",
     }
@@ -249,6 +249,12 @@ SlashCmdList["STORYTRACKER"] = function(msg)
     msg = (msg or ""):lower():match("^%s*(.-)%s*$")
     if msg == "about" then
         ST:PrintAbout()
+        return
+    end
+    if (msg == "frame" or msg == "photo" or msg == "area" or msg:match("^area%s+clear$"))
+        and ST.PhotoCommand then
+        msg = msg:gsub("%s+", " ")
+        ST:PhotoCommand(msg)
         return
     end
     local shotsArgs = msg:match("^shots%s*(.*)$")
@@ -268,5 +274,5 @@ SlashCmdList["STORYTRACKER"] = function(msg)
     end
     print(string.format("StoryTracker v%d: %s — %d events, %d sessions recorded",
         ST.DB_VERSION, ST.charKey, #char.events, #char.sessions))
-    print("StoryTracker commands: /storytracker about, /storytracker debug, /storytracker shots")
+    print("StoryTracker commands: /storytracker about, /storytracker debug, /storytracker shots, /storytracker frame, /storytracker photo, /storytracker area")
 end

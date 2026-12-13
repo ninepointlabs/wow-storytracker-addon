@@ -10,8 +10,12 @@ local _, ST = ...
 local SHOT_DELAY_SECONDS = 0.75
 -- At most one screenshot per this many seconds.
 local DEBOUNCE_SECONDS = 20
--- Log entries older than this are dropped.
+-- Log entries older than this are dropped. Photos (event "photo", taken by
+-- hand in photo mode, see photo.lua) are kept: they are few, deliberate,
+-- and tools/wowshots.py needs their entry to file them.
 local LOG_KEEP_SECONDS = 30 * 24 * 60 * 60
+local PHOTO_EVENT = "photo"
+ST.PHOTO_EVENT = PHOTO_EVENT
 -- A shot due during a loading screen is retried this often, this many times.
 local LOADING_RETRY_SECONDS = 1
 local LOADING_RETRIES = 10
@@ -103,6 +107,7 @@ local shots = {
     lastShotAt = nil,  -- GetTime() of the last screenshot
     loading = false,   -- a loading screen is up
     uiHidden = false,  -- we hid UIParent for the current shot
+    frameMode = false, -- photo mode has UIParent hidden (photo.lua)
     ticker = nil,
     current = nil,     -- log entry of the shot in flight
 }
@@ -127,14 +132,15 @@ function ST:ScreenshotSettings()
     return self.db.screenshotSettings
 end
 
--- Drop entries older than LOG_KEEP_SECONDS, keeping order.
+-- Drop entries older than LOG_KEEP_SECONDS, keeping order. Photos stay.
 function ST:TrimScreenshotLog(now)
     local log = self.db.screenshotLog
     local cutoff = (now or time()) - LOG_KEEP_SECONDS
     local kept = 0
     for i = 1, #log do
         local entry = log[i]
-        if type(entry) == "table" and (entry.time or 0) >= cutoff then
+        if type(entry) == "table"
+            and (entry.event == PHOTO_EVENT or (entry.time or 0) >= cutoff) then
             kept = kept + 1
             log[kept] = entry
         end
@@ -150,7 +156,8 @@ local function ScreenshotExtension()
     return format
 end
 
-local function LogShot(kind, description, source)
+-- `extra` fields (photo details) are merged into the entry.
+local function LogShot(kind, description, source, extra)
     local now = time()
     local char = ST.char or {}
     local stamp = date("%m%d%y_%H%M%S", now)
@@ -170,6 +177,7 @@ local function LogShot(kind, description, source)
         realm = char.realm,
         level = UnitLevel("player") or char.level,
     }
+    for key, value in pairs(extra or {}) do entry[key] = value end
     table.insert(ST.db.screenshotLog, entry)
     ST:TrimScreenshotLog(now)
     return entry
@@ -179,8 +187,9 @@ end
 -- Taking shots
 ------------------------------------------------------------------------
 
+-- Photo mode owns UIParent while it is on; it shows it again itself.
 local function RestoreUI()
-    if shots.uiHidden and not (InCombatLockdown and InCombatLockdown()) then
+    if shots.uiHidden and not shots.frameMode and not (InCombatLockdown and InCombatLockdown()) then
         shots.uiHidden = false
         if UIParent and not UIParent:IsShown() then UIParent:Show() end
     end
@@ -191,12 +200,22 @@ local function InCombat()
         or (UnitAffectingCombat and UnitAffectingCombat("player")) or false
 end
 
-local function Capture(kind, description, source)
-    shots.lastShotAt = GetTime()
-    shots.current = LogShot(kind, description, source)
+-- opts (photo.lua): hideUI overrides the setting; extra is merged into the
+-- log entry; recordHud adds hud = "hidden"|"shown" to it.
+local function Capture(kind, description, source, opts)
+    opts = opts or {}
+    local hideUI = opts.hideUI
+    if hideUI == nil then hideUI = ST:ScreenshotSettings().hideUI end
     -- UIParent parents protected frames, so it is only touched out of
     -- combat; PLAYER_REGEN_DISABLED shows it again before lockdown.
-    if ST:ScreenshotSettings().hideUI and UIParent and UIParent:IsShown() and not InCombat() then
+    local hide = hideUI and UIParent and UIParent:IsShown() and not InCombat()
+    shots.lastShotAt = GetTime()
+    shots.current = LogShot(kind, description, source, opts.extra)
+    if opts.recordHud then
+        local hudHidden = hide or (UIParent and not UIParent:IsShown())
+        shots.current.hud = hudHidden and "hidden" or "shown"
+    end
+    if hide then
         shots.uiHidden = true
         UIParent:Hide()
         -- Give the client a frame without the UI before capturing.
@@ -210,7 +229,10 @@ local function Capture(kind, description, source)
     if ST.debug then
         print("StoryTracker screenshot: " .. kind .. " - " .. tostring(description))
     end
+    return shots.current
 end
+ST.CaptureScreenshot = Capture
+ST.InCombat = InCombat
 
 local function Debounced()
     return shots.lastShotAt and (GetTime() - shots.lastShotAt) < DEBOUNCE_SECONDS
@@ -329,6 +351,10 @@ local shotFrame = CreateFrame("Frame")
 local shotEvents = {}
 
 function shotEvents.SCREENSHOT_SUCCEEDED()
+    local current = shots.current
+    if current and current.event == PHOTO_EVENT then
+        print("StoryTracker photo saved: " .. tostring(current.file))
+    end
     shots.current = nil
     RestoreUI()
 end
@@ -403,7 +429,7 @@ local function PrintShotStatus()
     print("StoryTracker screenshots: " .. OnOff(s.enabled)
         .. ", timer " .. OnOff(s.timer) .. " every " .. s.timerMinutes .. " min"
         .. ", hide UI " .. OnOff(s.hideUI)
-        .. ", " .. #ST.db.screenshotLog .. " logged (last 30 days)")
+        .. ", " .. #ST.db.screenshotLog .. " logged (last 30 days; photos kept)")
     local parts = {}
     for _, key in ipairs(ST.SCREENSHOT_EVENTS) do
         table.insert(parts, key .. " " .. OnOff(s.events[key]))
