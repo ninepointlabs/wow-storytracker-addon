@@ -79,6 +79,71 @@ and subzone, and the character's name, realm and level. Entries older than
 **Addons cannot delete files**, so StoryTracker never removes screenshots.
 Clean up the `Screenshots` folder outside the game.
 
+## Photo mode
+
+Take your own pictures of pretty scenes, framed by hand with the interface
+hidden. Each one is logged with its details so `tools/wowshots.py` (below)
+can file it for the photo album.
+
+**Bind the keys** (there are no default keys): Esc → Options → Keybindings
+(Key Bindings in older menus) → AddOns → **StoryTracker**, then set:
+
+- **Photo mode: frame (hide UI)** — the frame key
+- **Photo mode: take photo** — the shutter
+
+Or use `/storytracker frame` and `/storytracker photo` (also `/st frame`
+and `/st photo`, unless another addon already owns `/st`).
+
+**Frame mode** hides the whole interface so you see a clean scene. You can
+still move, turn and zoom the camera as usual. Press the frame key again, or
+**Esc**, to bring the interface back. It also comes back by itself when you
+enter combat, hit a loading screen or log out.
+
+**Shutter** takes the picture. In frame mode the interface is already
+hidden; otherwise it is hidden just for the shot and shown again right
+after (whatever the `shots hideui` setting says).
+
+**Combat:** WoW does not let addons hide the interface in combat. Frame mode
+can't be turned on in combat, and entering combat turns it off. The shutter
+still works in combat, but the HUD will be in the picture (logged as
+`hud = "shown"`).
+
+Each photo goes into `StoryTrackerDB.screenshotLog` like the automatic
+shots, with `event = "photo"` and `source = "MANUAL"`, plus map position
+(`x`, `y` in percent, 1 decimal, when the map has one), `mapID`, `target`
+(your target's name, if any), `gameTime` (in-game time, `HH:MM`) and `hud`
+(`hidden` or `shown`). Photos are never dropped from the log by the 30-day
+limit: they are few, and the script needs their entry to file them. A photo
+also counts as a shot for the automatic 20-second limit, so a story moment
+right after a photo doesn't take a second, near-identical picture.
+
+The picture itself is written to the `Screenshots` folder at once, but its
+log entry only reaches disk when WoW writes SavedVariables: at **logout or
+`/reload`**. Run the script after that.
+
+## wowshots: file photos for the album
+
+`tools/wowshots.py` (Python 3, standard library only) reads the
+SavedVariables file and the `Screenshots` folder. For each logged photo
+(`event = "photo"`) whose image exists, it **copies** the image to
+`~/wowshots/<Character name>/<file>` and writes `<file>.md` next to it with
+the front matter the blog's photo gallery reads (title, date, alt text,
+zone, subzone, coords, target, game time, hud, character). It never moves,
+changes or deletes anything in the game folders, never copies an image
+twice and never overwrites an existing `.md` file, so edit those freely.
+
+```sh
+python3 tools/wowshots.py --dry-run   # show what would be copied
+python3 tools/wowshots.py             # copy new photos, print a summary
+```
+
+Defaults point at this machine's Forever install; override with
+`--savedvars <StoryTracker.lua>`, `--screenshots <folder>` and
+`--out <folder>`.
+
+Tests: `python3 -m unittest discover -s tests` (script) and
+`lua tests/screenshots_test.lua` (addon).
+
 ## Slash Commands
 
 - `/storytracker` — show event and session count
@@ -92,6 +157,8 @@ Clean up the `Screenshots` folder outside the game.
 - `/storytracker shots hideui on|off` — hide the UI for shots when out of
   combat (default off)
 - `/storytracker shots log` — show the last few logged screenshots
+- `/storytracker frame` — photo mode: hide or show the interface (`/st frame`)
+- `/storytracker photo` — photo mode: take a photo (`/st photo`)
 - `/storytracker about` — show version, license, support contact, privacy
   summary, and your WoW client build (copy that line into a support email to
   help@ninepointlabs.com)
@@ -106,8 +173,10 @@ StoryTracker has no network access (WoW addons can't use the internet). It
 records the categories above for your own character, saved by WoW to
 `WTF/Account/<account>/SavedVariables/StoryTracker.lua`. Other players' names
 are saved only from your group roster, party level-ups, duels, honorable kills,
-and whoever killed you; no player chat is read or saved. Screenshots are saved by WoW
-to its `Screenshots` folder; the log records when and where each was taken. The file stays on your
+whoever killed you, and your target when you take a photo; no player chat is
+read or saved. Screenshots are saved by WoW
+to its `Screenshots` folder; the log records when and where each was taken
+(for photos also the map position, target and in-game time). The file stays on your
 computer — nothing leaves it unless you run the companion tool or share the
 file yourself. To clear it, log out and delete that file (and
 `StoryTracker.lua.bak`). `/storytracker about` prints the same summary in game.

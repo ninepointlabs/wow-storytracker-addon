@@ -1,0 +1,8 @@
+<Bindings>
+	<Binding name="STORYTRACKER_FRAME" header="STORYTRACKER" category="ADDONS">
+		StoryTracker_ToggleFrameMode()
+	</Binding>
+	<Binding name="STORYTRACKER_PHOTO" category="ADDONS">
+		StoryTracker_TakePhoto()
+	</Binding>
+</Bindings>

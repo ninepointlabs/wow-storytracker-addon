@@ -1,5 +1,7 @@
 -- Plain-Lua checks for auto-screenshots: event mapping, debounce, merge,
--- timer conditions, new-zone tracking, log shape and 30-day trim.
+-- timer conditions, new-zone tracking, log shape and 30-day trim; and for
+-- photo mode: frame mode on/off/Esc/combat/loading/logout, the shutter with
+-- and without frame mode and in combat, photo log fields, pruning exemption.
 -- Run from the repo root: lua tests/screenshots_test.lua
 local out = {}
 print = function(s) table.insert(out, tostring(s)) end -- luacheck: ignore
@@ -48,7 +50,31 @@ local zone, subzone = "Elwynn Forest", "Goldshire"
 GetZoneText = function() return zone end
 GetSubZoneText = function() return subzone end
 GetCVar = function(name) if name == "screenshotFormat" then return "jpeg" end end
-UnitName = function() return "Tim" end
+local targetName = nil
+UnitName = function(unit)
+    if unit == "target" then return targetName end
+    return "Tim"
+end
+UnitExists = function(unit) return unit == "target" and targetName ~= nil end
+local mapID, mapPos = 1429, { 0.42345, 0.6789 }
+C_Map = {
+    GetBestMapForUnit = function() return mapID end,
+    GetPlayerMapPosition = function()
+        if not mapPos then return nil end
+        return { GetXY = function() return mapPos[1], mapPos[2] end }
+    end,
+}
+local gameHours, gameMinutes = 7, 5
+GetGameTime = function() return gameHours, gameMinutes end
+local overrides = {}
+SetOverrideBindingClick = function(_, _, key, button)
+    assert(not combat, "override binding set in combat")
+    overrides[key] = button
+end
+ClearOverrideBindings = function()
+    assert(not combat, "override bindings cleared in combat")
+    overrides = {}
+end
 GetRealmName = function() return "Wyrmrest Accord" end
 UnitClass = function() return "Warrior", "WARRIOR" end
 UnitRace = function() return "Human", "Human" end
@@ -57,10 +83,17 @@ UnitFactionGroup = function() return "Alliance" end
 GetGuildInfo = function() return nil end
 
 local uiShown = true
+local onShowHooks = {}
 UIParent = {
     IsShown = function() return uiShown end,
     Hide = function() assert(not combat, "UIParent hidden in combat"); uiShown = false end,
-    Show = function() assert(not combat, "UIParent shown in combat"); uiShown = true end,
+    Show = function()
+        assert(not combat, "UIParent shown in combat")
+        local was = uiShown
+        uiShown = true
+        if not was then for _, fn in ipairs(onShowHooks) do fn() end end
+    end,
+    HookScript = function(_, script, fn) if script == "OnShow" then table.insert(onShowHooks, fn) end end,
 }
 
 local frames = {}
@@ -68,7 +101,8 @@ CreateFrame = function()
     local f = { events = {} }
     f.RegisterEvent = function(self, e) self.events[e] = true end
     f.UnregisterEvent = function(self, e) self.events[e] = nil end
-    f.SetScript = function(self, _, fn) self.onEvent = fn end
+    f.scripts = {}
+    f.SetScript = function(self, name, fn) self.scripts[name] = fn; self.onEvent = fn end
     table.insert(frames, f)
     return f
 end
@@ -77,7 +111,8 @@ SlashCmdList = {}
 local ST = {}
 assert(loadfile("core.lua"))("StoryTracker", ST)
 assert(loadfile("screenshots.lua"))("StoryTracker", ST)
-local coreFrame, shotFrame = frames[1], frames[2]
+assert(loadfile("photo.lua"))("StoryTracker", ST)
+local coreFrame, shotFrame, escapeButton, photoFrame = frames[1], frames[2], frames[3], frames[4]
 
 -- Existing SavedVariables: an old log entry and a zone already on record.
 StoryTrackerDB = {
@@ -280,5 +315,197 @@ local record = ST:RecordEvent("QUEST_COMPLETED", { questName = "Unaffected" })
 eq(#ST.char.events, before + 1, "event recorded")
 eq(record and record.type, "QUEST_COMPLETED", "record returned")
 ST.OnStoryEvent = realOnStoryEvent
+
+
+------------------------------------------------------------------------
+-- Photo mode
+------------------------------------------------------------------------
+local function Printed(text) return table.concat(out, "\n"):find(text, 1, true) ~= nil end
+local function PressEscape()
+    eq(overrides.ESCAPE, "StoryTrackerFrameModeEscape", "Esc bound to the exit button")
+    escapeButton.scripts.OnClick(escapeButton, "LeftButton", true)  -- key down
+    escapeButton.scripts.OnClick(escapeButton, "LeftButton", false) -- key up
+end
+SlashCmdList.STORYTRACKER("shots hideui off")
+eq(settings.hideUI, false, "hideui off for photo tests")
+eq(photoFrame.events.PLAYER_REGEN_DISABLED, true, "photo frame registered")
+eq(BINDING_HEADER_STORYTRACKER, "StoryTracker", "binding header")
+eq(type(StoryTracker_ToggleFrameMode), "function", "frame binding function")
+eq(type(StoryTracker_TakePhoto), "function", "photo binding function")
+
+-- Frame mode on and off via the slash command; Esc not bound when off.
+Advance(30)
+SlashCmdList.STORYTRACKER("frame")
+eq(ST.shots.frameMode, true, "frame mode on")
+eq(uiShown, false, "frame mode hides the UI")
+assert(Printed("Press Esc"), "frame mode hint printed")
+SlashCmdList.STORYTRACKER("frame")
+eq(ST.shots.frameMode, false, "frame mode off")
+eq(uiShown, true, "UI back after frame mode")
+eq(overrides.ESCAPE, nil, "Esc binding cleared")
+
+-- Shutter in frame mode: immediate shot, UI stays hidden, full log entry.
+targetName = "Hogger"
+StoryTracker_ToggleFrameMode()
+local shotsBefore, logBefore = shotsTaken, #log
+local entry = ST:TakePhoto()
+eq(shotsTaken, shotsBefore + 1, "photo taken at once in frame mode")
+eq(#log, logBefore + 1, "photo logged")
+eq(log[#log], entry, "TakePhoto returns the entry")
+eq(entry.event, "photo", "photo event")
+eq(entry.source, "MANUAL", "photo source")
+eq(entry.hud, "hidden", "photo hud hidden in frame mode")
+eq(entry.x, 42.3, "photo x percent, 1 decimal")
+eq(entry.y, 67.9, "photo y percent, 1 decimal")
+eq(entry.mapID, 1429, "photo mapID")
+eq(entry.target, "Hogger", "photo target")
+eq(entry.gameTime, "07:05", "photo game time HH:MM")
+eq(entry.description, "Goldshire, Elwynn Forest", "photo description")
+eq(entry.zone, "Elwynn Forest", "photo zone")
+eq(entry.subzone, "Goldshire", "photo subzone")
+eq(entry.character, "Tim-WyrmrestAccord", "photo character")
+eq(entry.name, "Tim", "photo name")
+eq(entry.level, 12, "photo level")
+eq(entry.file, "WoWScrnShot_" .. entry.stamp .. ".jpg", "photo file")
+shotFrame.onEvent(shotFrame, "SCREENSHOT_SUCCEEDED")
+eq(uiShown, false, "UI still hidden after the shot in frame mode")
+assert(Printed("StoryTracker photo saved: " .. entry.file), "photo saved message")
+
+-- Two presses inside a second: the second is refused (same file name).
+local again, why = ST:TakePhoto()
+eq(again, nil, "second photo in the same second refused")
+eq(why, "busy", "refused as busy")
+eq(shotsTaken, shotsBefore + 1, "no extra shot")
+
+-- A photo resets the automatic shots' debounce.
+eq(ST:RequestScreenshot("boss", "Hogger", "DUNGEON_BOSS_KILLED"), "debounced", "auto shot debounced after a photo")
+
+-- Esc leaves frame mode and shows the UI.
+PressEscape()
+eq(ST.shots.frameMode, false, "Esc leaves frame mode")
+eq(uiShown, true, "Esc shows the UI")
+eq(overrides.ESCAPE, nil, "Esc binding cleared after Esc")
+
+-- Shutter without frame mode (hide UI setting off): hidden just for the shot.
+Advance(2)
+targetName = nil
+mapPos = nil -- e.g. inside an instance: map ID but no position
+shotsBefore = shotsTaken
+StoryTracker_TakePhoto()
+entry = log[#log]
+eq(uiShown, false, "UI hidden for a photo outside frame mode")
+eq(shotsTaken, shotsBefore, "shot waits a frame for the UI to go")
+Advance(0.1)
+eq(shotsTaken, shotsBefore + 1, "photo taken")
+eq(entry.hud, "hidden", "photo hud hidden")
+eq(entry.x, nil, "no x without a position")
+eq(entry.y, nil, "no y without a position")
+eq(entry.mapID, 1429, "map ID still logged")
+eq(entry.target, nil, "no target")
+shotFrame.onEvent(shotFrame, "SCREENSHOT_SUCCEEDED")
+eq(uiShown, true, "UI restored after the photo")
+mapPos = { 0.5, 0.25 }
+
+-- Shutter in combat: taken with the HUD showing; the UI is never touched.
+Advance(2)
+combat = true
+shotsBefore = shotsTaken
+entry = ST:TakePhoto()
+eq(shotsTaken, shotsBefore + 1, "photo taken in combat")
+eq(entry.hud, "shown", "photo hud shown in combat")
+eq(uiShown, true, "UI untouched in combat")
+eq(entry.x, 50, "x in combat")
+
+-- Frame mode can't start in combat.
+eq(ST:ToggleFrameMode(), "combat", "frame mode refused in combat")
+eq(ST.shots.frameMode, false, "frame mode stays off in combat")
+eq(uiShown, true, "UI stays shown in combat")
+combat = false
+
+-- Entering combat in frame mode: UI back before lockdown, Esc unbound.
+ST:ToggleFrameMode()
+eq(uiShown, false, "frame mode on before combat")
+photoFrame.onEvent(photoFrame, "PLAYER_REGEN_DISABLED") -- fires before lockdown
+shotFrame.onEvent(shotFrame, "PLAYER_REGEN_DISABLED")
+combat = true
+eq(ST.shots.frameMode, false, "combat leaves frame mode")
+eq(uiShown, true, "combat shows the UI")
+eq(overrides.ESCAPE, nil, "combat clears the Esc binding")
+assert(Printed("frame mode off: entering combat"), "combat exit message")
+combat = false
+photoFrame.onEvent(photoFrame, "PLAYER_REGEN_ENABLED")
+
+-- Lockdown already on when frame mode ends: cleanup waits for combat end.
+ST:ToggleFrameMode()
+combat = true
+eq(ST:ExitFrameMode(), true, "exit in lockdown")
+eq(uiShown, false, "UI not shown during lockdown")
+eq(ST.photo.restorePending, true, "restore deferred")
+combat = false
+photoFrame.onEvent(photoFrame, "PLAYER_REGEN_ENABLED")
+eq(uiShown, true, "UI shown after combat")
+eq(overrides.ESCAPE, nil, "Esc binding cleared after combat")
+eq(ST.photo.restorePending, false, "nothing left pending")
+
+-- Loading screens, leaving the world and logout all end frame mode.
+for _, event in ipairs({ "LOADING_SCREEN_ENABLED", "PLAYER_LEAVING_WORLD", "PLAYER_ENTERING_WORLD", "PLAYER_LOGOUT" }) do
+    ST:ToggleFrameMode()
+    eq(uiShown, false, "frame mode on before " .. event)
+    photoFrame.onEvent(photoFrame, event)
+    eq(ST.shots.frameMode, false, event .. " leaves frame mode")
+    eq(uiShown, true, event .. " shows the UI")
+    eq(overrides.ESCAPE, nil, event .. " clears the Esc binding")
+end
+
+-- Something else showing the UI (Alt+Z) ends frame mode cleanly.
+ST:ToggleFrameMode()
+UIParent:Show()
+eq(ST.shots.frameMode, false, "external show ends frame mode")
+eq(overrides.ESCAPE, nil, "external show clears the Esc binding")
+
+-- An automatic shot's UI restore never breaks frame mode.
+SlashCmdList.STORYTRACKER("shots hideui on")
+Advance(30)
+ST:RecordEvent("PLAYER_LEVEL_UP", { level = 17 })
+Advance(0.8)
+eq(uiShown, false, "auto shot hid the UI")
+ST:ToggleFrameMode()
+Advance(0.2)
+shotFrame.onEvent(shotFrame, "SCREENSHOT_SUCCEEDED")
+Advance(5)
+eq(uiShown, false, "auto shot restore leaves frame mode alone")
+eq(log[#log].event, "levelup", "auto shot keeps its own event")
+eq(log[#log].hud, nil, "auto shots get no hud field")
+ST:ToggleFrameMode()
+eq(uiShown, true, "frame mode off shows the UI")
+SlashCmdList.STORYTRACKER("shots hideui off")
+
+-- Pruning: photos are kept however old; story shots still go after 30 days.
+local photoCount = 0
+for _, e in ipairs(log) do if e.event == "photo" then photoCount = photoCount + 1 end end
+eq(photoCount, 3, "three photos logged")
+epoch = epoch + 400 * 86400
+Advance(30)
+ST:RecordEvent("PLAYER_LEVEL_UP", { level = 18 })
+Advance(1)
+local kept, others = 0, 0
+for _, e in ipairs(log) do
+    if e.event == "photo" then kept = kept + 1 else others = others + 1 end
+end
+eq(kept, 3, "photos survive pruning")
+eq(others, 1, "old story shots pruned, new one kept")
+eq(log[#log].description, "Reached level 18", "new story shot last")
+ST:TrimScreenshotLog()
+eq(#log, 4, "trim on load keeps photos too")
+
+-- /st: registered only when nobody else uses it.
+SLASH_STORYTRACKER2 = nil
+SLASH_OTHERADDON1 = "/ST"
+eq(ST:RegisterShortSlash(), false, "/st taken: not registered")
+eq(SLASH_STORYTRACKER2, nil, "no alias when taken")
+SLASH_OTHERADDON1 = nil
+photoFrame.onEvent(photoFrame, "PLAYER_LOGIN")
+eq(SLASH_STORYTRACKER2, "/st", "/st registered when free")
+eq(SLASH_STORYTRACKER1, "/storytracker", "main command kept")
 
 io.stdout:write("screenshots_test: ok (" .. checks .. " checks)\n")
